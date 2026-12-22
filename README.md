@@ -1,6 +1,6 @@
 # MeatStick MCP
 
-<img src="docs/meatstick-fuggler.jpeg" alt="A MeatStick plush in the style of a Fuggler doll, with human teeth and googly eyes, stuck into a plush steak" align="left" width="320">
+<img src="docs/meatstick-fuggler.jpeg" alt="A MeatStick plush in the style of a Fuggler doll, with human teeth and googly eyes, stuck into a plush steak" align="left" width="400">
 
 An unofficial, read-only MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are.
 
