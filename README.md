@@ -172,6 +172,12 @@ If a request returns "No announcement from the MeatStick bridge":
 uv run --extra dev pytest
 ```
 
+GitHub Actions tests Python 3.11–3.13, builds the Python packages and validates both Compose configurations. It also starts the Docker image with an empty archive and no external network, then checks the MCP tool list over loopback. No bridge or credentials are needed.
+
+## Container releases
+
+Publishing a GitHub release reruns the checks. If they pass, GitHub Actions pushes the tested Linux amd64 image to `ghcr.io/<owner>/meatstick-mcp:<release-tag>`. Use a Docker-compatible tag such as `v0.1.0`. Pushes and pull requests never publish images. The workflow does not deploy to any hosts.
+
 ## License
 
 MIT
