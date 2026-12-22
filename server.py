@@ -286,6 +286,19 @@ def trend(readings: list[tuple[int, float]]) -> float | None:
     return round((value - first) / (end - start) * 3600, 1) if end - start >= 600 else None
 
 
+def settings_in_sync(settings: dict, version: dict) -> bool:
+    sent = settings.get("SettingTimeStamp")
+    reported = version.get("SettingTimeStamp")
+    if type(sent) is not int or type(reported) is not int or sent <= 0:
+        return False
+    if sent == reported:
+        return True
+    # BR500 version records ran 2–5 seconds ahead after an edit and a new cook.
+    # Only tolerate that direction once a later upload cycle has passed.
+    beacon = version.get("BeaconTimeStamp")
+    return 0 < reported - sent <= 5 and type(beacon) is int and beacon >= reported + 120
+
+
 def summarize(cook_id: str, now: float) -> dict:
     settings, version, unit, sensors, cooker = load(cook_id)
     channel = primary_sensor(sensors)
@@ -332,8 +345,7 @@ def summarize(cook_id: str, now: float) -> dict:
         "name": settings.get("MeatName"),
         "started": iso(started) if started else None,
         "source_unit": unit,
-        "settings_in_sync": settings.get("SettingTimeStamp") is not None
-        and settings["SettingTimeStamp"] == version.get("SettingTimeStamp"),
+        "settings_in_sync": settings_in_sync(settings, version),
         "battery_voltage": number(version.get("BatteryVoltage")),
         "initial_voltage": number(version.get("InitialVoltage")),
         "last_beacon": iso(beacon) if beacon else None,
@@ -389,10 +401,8 @@ def update_cook(bridge_id: str | None, cook_id: str, unit: str, changes: dict) -
         stamp = settings.get("SettingTimeStamp")
         now = int(time.time()) - EPOCH
         if (
-            type(stamp) is not int
-            or stamp <= 0
-            or stamp >= now
-            or stamp != version.get("SettingTimeStamp")
+            not settings_in_sync(settings, version)
+            or version["SettingTimeStamp"] >= now
             or stamp < bridge.pending_edits.get(cook_id, 0)
         ):
             raise ToolError("Cook settings have not synchronized. Check status before editing.")
@@ -427,6 +437,8 @@ def update_cook(bridge_id: str | None, cook_id: str, unit: str, changes: dict) -
         if not lower <= fields["TargetOvenTemperature"] <= upper:
             raise ToolError(f"Cooker target must be {lower}–{upper}°{unit}.")
 
+        if fetch(cook_id, "RecipeSetting") != settings:
+            raise ToolError("Cook settings changed during the edit. Check status before editing.")
         discovery.post(bridge, {"OperationCode": 2, "RecipeKey": cook_id, "SettingTimeStamp": now, **fields})
         bridge.pending_edits[cook_id] = now
         return {

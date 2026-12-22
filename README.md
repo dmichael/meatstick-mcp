@@ -22,11 +22,15 @@ Yes.
 
 Use the app to pair the probe and start or stop a cook. Alarm dismissal and cook edits are experimental and have only been tested against a simulated bridge.
 
+Even when repeating a previous cook, the Android app scans for the Stick over Bluetooth. The BR500 broadcasts active cook IDs, but those announcements don't list idle probes. There is no verified Wi-Fi-only start sequence.
+
 ### Cook edits and sound control
 
 **Anyone who can reach this server can change cook settings or silence the entire bridge**, including potential target and safety alerts. Starting the server changes nothing.
 
 For edits, pass the active `cook_id` and its `source_unit` as `unit` (`C` or `F`). Use whole degrees. For example, `target_alarm: 165` on a Fahrenheit cook changes the alarm without changing `meat_target`. Set `early_warning: "off"` or `disable_cooker_alerts: true` to disable those alerts. The bridge replaces all settings together, so the server preserves omitted fields and refuses edits when `settings_in_sync` is false or the probe beacon is stale. Avoid simultaneous app edits. Check status after the next upload: acknowledgement only confirms receipt.
+
+`settings_in_sync` is a timing check, not proof that the bridge applied an edit. The BR500 can report a settings timestamp a few seconds ahead of the app. The server accepts a lead of up to five seconds only after a probe beacon at least two minutes beyond that timestamp. It reads the settings again before sending and cancels if they changed.
 
 Sound control uses local TCP port 1280 and needs no internet. The server waits up to 45 seconds for a new bridge broadcast to confirm the setting. If confirmation times out, check `meatstick_status` before retrying. Bridges that don't report `SilentMode` cannot use this tool.
 

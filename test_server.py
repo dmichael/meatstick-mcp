@@ -353,11 +353,11 @@ def test_edit_guards(active, connection):
     with pytest.raises(ToolError, match="active"):
         edit(OTHER_COOK)
     version = active["RecipeVersion"]
-    version["SettingTimeStamp"] += 5
+    version["SettingTimeStamp"] += 6
     assert not status()["cooks"][0]["settings_in_sync"]
     with pytest.raises(ToolError, match="synchronized"):
         edit()
-    version["SettingTimeStamp"] -= 5
+    version["SettingTimeStamp"] -= 6
     version["BeaconTimeStamp"] -= 601
     with pytest.raises(ToolError, match="beacon"):
         edit()
@@ -375,3 +375,28 @@ def test_no_retry_on_uncertain_edit(active, connection):
     with pytest.raises(ToolError, match="uncertain"):
         asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))
     connection.request.assert_called_once()
+
+
+@pytest.mark.parametrize("offset,elapsed,ready", [(2, 120, True), (5, 300, True), (5, 119, False), (-1, 300, False)])
+def test_only_settled_version_lead_allows_edits(active, connection, offset, elapsed, ready):
+    version = active["RecipeVersion"]
+    version["SettingTimeStamp"] = version["BeaconTimeStamp"] - elapsed
+    active["RecipeSetting"]["SettingTimeStamp"] = version["SettingTimeStamp"] - offset
+    assert status()["cooks"][0]["settings_in_sync"] is ready
+    if ready:
+        assert asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))["acknowledged"]
+        connection.request.assert_called_once()
+    else:
+        with pytest.raises(ToolError, match="synchronized"):
+            asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))
+        connection.request.assert_not_called()
+
+
+def test_concurrent_alarm_change_blocks_edit(active, connection, monkeypatch):
+    settings = active["RecipeSetting"]
+    monkeypatch.setattr(
+        server, "fetch", Mock(side_effect=[settings, active["RecipeVersion"], {**settings, "AtTarget": 72}])
+    )
+    with pytest.raises(ToolError, match="changed during"):
+        asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))
+    connection.request.assert_not_called()
