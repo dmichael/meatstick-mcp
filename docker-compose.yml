@@ -1,0 +1,12 @@
+services:
+  meatstick:
+    build: .
+    restart: unless-stopped
+    init: true
+    # The bridge announces its current cooks by LAN broadcast.
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    env_file: .env
