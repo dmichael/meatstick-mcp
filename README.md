@@ -1,4 +1,4 @@
-# meatstick-mcp
+# MeatStick MCP
 
 An unofficial, read-only MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are.
 
@@ -18,10 +18,26 @@ The bridge announces its current cooks on the local network, on UDP port 23857. 
 ## Requirements
 
 - A MeatStick WiFi Bridge. Only the BR500 with firmware 9.13 has been tested.
-- An always-on Linux or macOS machine on the same network as the bridge, so it can hear the broadcasts.
-- A fixed address for the bridge, reserved in your router.
+- An always-on machine on the same subnet or VLAN as the bridge, so it can hear the broadcasts. Guest networks often block them. Docker's host networking is used to receive the broadcasts, which rules out Docker Desktop; on macOS, use the uv path instead.
+- A fixed address for the bridge, reserved in your router so it does not change.
+
+### Find your bridge's IP
+
+Look for the bridge in your router's list of devices, or watch for its broadcasts, which arrive about every 35 seconds:
+
+```sh
+sudo tcpdump -n udp port 23857   # the source address is the bridge; add -i <interface> if needed
+```
+
+Set that address as `MEATSTICK_BRIDGE_IP`. If it is wrong, the server starts normally but silently ignores every packet and reports the bridge as "off or not on the WiFi" after 45 seconds.
 
 ## Run it
+
+Clone the repository first:
+
+```sh
+git clone https://github.com/dmichael/meatstick-mcp && cd meatstick-mcp
+```
 
 With Docker on Linux:
 
@@ -30,15 +46,46 @@ cp .env.example .env   # then set MEATSTICK_BRIDGE_IP
 docker compose up -d --build
 ```
 
-Or with [uv](https://docs.astral.sh/uv/):
+Or with [uv](https://docs.astral.sh/uv/), which needs Python 3.11 or later and will download it if asked:
 
 ```sh
-MEATSTICK_BRIDGE_IP=192.0.2.10 uv run --with-requirements requirements.txt server.py
+cp .env.example .env   # then set MEATSTICK_BRIDGE_IP
+uv run --python 3.12 --env-file .env meatstick-mcp
 ```
 
-Then add `http://127.0.0.1:9305/mcp` to your MCP client as a streamable HTTP server. To reach it from other machines, set `MEATSTICK_HTTP_HOST` to the machine's LAN address. `.env.example` lists every setting.
+### Connect an MCP client
+
+The server speaks MCP over streamable HTTP. Add it to clients that accept a local server URL (such as Cursor) as:
+
+```
+http://127.0.0.1:9305/mcp
+```
+
+Use the exact address in `MEATSTICK_HTTP_HOST`, not `localhost`, and note that `0.0.0.0` won't work as a client URL. To reach the server from other machines, set `MEATSTICK_HTTP_HOST` to this machine's LAN address and use that same address in the URL everywhere, including on this machine.
+
+Claude Desktop runs MCP servers as local commands and cannot take a URL directly, so bridge it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) (needs Node.js) in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "meatstick": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:9305/mcp", "--allow-http"]
+    }
+  }
+}
+```
 
 The first request after a restart can take up to 45 seconds, while the server waits for the bridge's next announcement.
+
+## Troubleshooting
+
+If a request returns "No announcement from the MeatStick bridge":
+
+- Check that `MEATSTICK_BRIDGE_IP` is the bridge's current address (see above).
+- Allow inbound UDP on port 23857 in the machine's firewall.
+- Keep the machine on the bridge's subnet or VLAN; guest and isolated networks often block broadcasts.
+- On macOS, grant the app Local Network permission. A server launched from Terminal is exempt, but one started by `launchd` is not.
 
 ## Privacy and security
 
@@ -55,7 +102,7 @@ The first request after a restart can take up to 45 seconds, while the server wa
 ## Tests
 
 ```sh
-uv run --with-requirements requirements.txt --with pytest python -m pytest
+uv run --extra dev pytest
 ```
 
 ## License

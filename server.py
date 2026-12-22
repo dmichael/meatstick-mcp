@@ -234,7 +234,7 @@ async def meatstick_history(cook_id: str | None = None, points: int = 40) -> dic
     }
 
 
-if __name__ == "__main__":
+def main() -> None:
     bridge.start()
     mcp.run(
         "streamable-http",
@@ -246,3 +246,7 @@ if __name__ == "__main__":
             allowed_hosts=[f"{HOST}:{PORT}", *([PUBLIC_HOST] if PUBLIC_HOST else [])]
         ),
     )
+
+
+if __name__ == "__main__":
+    main()
