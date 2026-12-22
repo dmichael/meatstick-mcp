@@ -8,7 +8,6 @@ from unittest.mock import Mock
 import pytest
 
 os.environ["MEATSTICK_BRIDGE_IP"] = "192.0.2.10"
-os.environ["MEATSTICK_ALLOW_SOUND_CONTROL"] = "1"
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -119,6 +118,11 @@ def connection(monkeypatch):
     client.getresponse.return_value.read.return_value = b'{"Result":1}'
     monkeypatch.setattr(server, "HTTPConnection", Mock(return_value=client))
     return client
+
+
+def test_sound_control_is_available_by_default():
+    tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
+    assert tools["meatstick_set_silent_mode"].annotations.read_only_hint is False
 
 
 @pytest.mark.parametrize("enabled", [True, False])

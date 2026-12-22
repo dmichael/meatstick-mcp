@@ -2,7 +2,7 @@
 
 The bridge broadcasts its current cook IDs on UDP 23857. Temperatures are not
 available from the bridge itself: it uploads them to a public S3 object named
-after the cook ID, which this server reads. Optional sound control uses local HTTP.
+after the cook ID, which this server reads. Sound control uses local HTTP.
 """
 
 import asyncio
@@ -26,7 +26,6 @@ BRIDGE_IP = os.environ["MEATSTICK_BRIDGE_IP"]
 HOST = os.environ.get("MEATSTICK_HTTP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MEATSTICK_HTTP_PORT", "9305"))
 PUBLIC_HOST = os.environ.get("MEATSTICK_PUBLIC_HOST")  # The hostname clients use behind a reverse proxy.
-ALLOW_SOUND_CONTROL = os.environ.get("MEATSTICK_ALLOW_SOUND_CONTROL") == "1"
 
 ANNOUNCE_PORT = 23857
 CLOUD = "https://s3-us-west-1.amazonaws.com/somalabs-meatstick-s3/Recipe"
@@ -238,14 +237,12 @@ mcp = MCPServer(
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
-if ALLOW_SOUND_CONTROL:
-
-    @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, idempotent_hint=True, open_world_hint=False))
-    async def meatstick_set_silent_mode(enabled: bool) -> dict:
-        """Only on explicit request, mute (true) or restore (false) audible alerts for the whole bridge.
-        Muting may silence target and safety warnings. Waits up to 45 seconds for broadcast confirmation.
-        """
-        return await asyncio.to_thread(bridge.set_silent_mode, enabled)
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, idempotent_hint=True, open_world_hint=False))
+async def meatstick_set_silent_mode(enabled: bool) -> dict:
+    """Only on explicit request, mute (true) or restore (false) audible alerts for the whole bridge.
+    Muting may silence target and safety warnings. Waits up to 45 seconds for broadcast confirmation.
+    """
+    return await asyncio.to_thread(bridge.set_silent_mode, enabled)
 
 
 @mcp.tool(annotations=READ_ONLY)

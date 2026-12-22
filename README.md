@@ -2,7 +2,7 @@
 
 <img src="docs/meatstick-fuggler.jpeg" alt="A MeatStick plush in the style of a Fuggler doll, with human teeth and googly eyes, stuck into a plush steak" align="left" width="400">
 
-An unofficial MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are. It's read-only by default.
+An unofficial MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are. You can also ask it to mute the bridge or turn the beeps back on.
 
 This project is not affiliated with or endorsed by The MeatStick or Soma Labs LLC. It relies on undocumented behavior that could change or stop working at any time.
 
@@ -16,13 +16,13 @@ Yes.
 
 - `meatstick_status`: bridge silent mode (`null` if unknown), current cooks, temperatures, targets, the warming trend and notes about anything wrong.
 - `meatstick_history`: temperatures over a whole cook.
-- `meatstick_set_silent_mode` (optional): mute the bridge with `enabled: true` or restore sound with `enabled: false`.
+- `meatstick_set_silent_mode`: mute the bridge with `enabled: true` or restore sound with `enabled: false`.
 
 The server cannot start, stop or change a cook.
 
-### Optional sound control
+### Sound control
 
-Set `MEATSTICK_ALLOW_SOUND_CONTROL=1` in `.env`, restart the server (rerun `docker compose up -d` for Docker) and refresh your client's tools. **Anyone who can reach this server can then silence the entire bridge**, including potential target and safety alerts. This does not change phone notifications.
+**Anyone who can reach this server can silence the entire bridge**, including potential target and safety alerts. Starting the server leaves the bridge's sound setting unchanged.
 
 Sound control uses local TCP port 1280 and needs no internet. The server waits up to 45 seconds for a new bridge broadcast to confirm the setting. If confirmation times out, check `meatstick_status` before retrying. Bridges that don't report `SilentMode` cannot use this tool.
 
@@ -47,6 +47,8 @@ sudo tcpdump -n udp port 23857   # the source address is the bridge; add -i <int
 Set that address as `MEATSTICK_BRIDGE_IP`. If it is wrong, the server starts normally but silently ignores every packet and reports the bridge as "off or not on the WiFi" after 45 seconds.
 
 ## Run it
+
+Only `MEATSTICK_BRIDGE_IP` is required. By default, the server listens on `127.0.0.1:9305` and exposes all three tools.
 
 Clone the repository first:
 
