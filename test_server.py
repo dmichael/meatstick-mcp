@@ -400,3 +400,66 @@ def test_concurrent_alarm_change_blocks_edit(active, connection, monkeypatch):
     with pytest.raises(ToolError, match="changed during"):
         asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))
     connection.request.assert_not_called()
+
+
+def test_archive_is_opt_in():
+    with pytest.raises(ToolError, match="disabled"):
+        asyncio.run(server.meatstick_archive())
+
+
+def test_archive_replays_after_restart_without_network(active, tmp_path, monkeypatch):
+    path = tmp_path / "cooks.sqlite3"
+    store = server.Archive(path)
+    t = active["RecipeVersion"]["BeaconTimeStamp"]
+    active["RecipeVersion"]["InitialTimeStamp"] = t - 600
+    active["RecipeDetail"]["Internal1DetailInfo"] = [dict(TimeStamp=t - 90, InternalTemperature=50)]
+    active["RecipeDetail"]["Internal2DetailInfo"] = [dict(TimeStamp=t, InternalTemperature=65)]
+    previous = server.archive_cycle(store, set())
+    assert previous == {COOK}
+    server.archive_cycle(store, previous)
+    announce()
+    active["RecipeDetail"] = {"Internal1DetailInfo": [dict(TimeStamp=t, InternalTemperature=60)]}
+    assert server.archive_cycle(store, previous) == set()
+    monkeypatch.setattr(server, "archive", server.Archive(path))
+    monkeypatch.setattr(server, "discovery", server.Discovery())
+    monkeypatch.setattr(server, "fetch", Mock(side_effect=AssertionError("unexpected network access")))
+    result = asyncio.run(server.mcp.call_tool("meatstick_archive", {}))
+    (cook,) = json.loads(result.content[0].text)["cooks"]
+    assert cook["name"] == "Roast" and cook["meat_target_f"] == 167
+    assert cook["started"] == server.iso(server.EPOCH + t - 600)
+    assert cook["last_reading"] == server.iso(server.EPOCH + t)
+    saved = asyncio.run(server.meatstick_archive(cook["archive_id"]))
+    assert [p["temperature_f"] for p in saved["meat"]] == [122, 140]
+    assert saved["internal_sensors"]["2"][0]["temperature_f"] == 149
+    assert saved["cooker"][0]["temperature_f"] == 212
+    assert COOK.encode() not in path.read_bytes()
+    assert path.stat().st_mode & 0o077 == 0
+
+
+def test_archive_skips_broken_cooks_and_deduplicates_bridges(cloud, tmp_path, monkeypatch, caplog):
+    store = server.Archive(tmp_path / "cooks.sqlite3")
+    announce(COOK, OTHER_COOK, "invalid")
+    announce(COOK, mac=OTHER_MAC, ip=OTHER_IP)
+    fetch = Mock(wraps=server.fetch)
+    monkeypatch.setattr(server, "fetch", fetch)
+    server.archive_cycle(store, set())
+    assert fetch.call_count == 4
+    assert len(store.list_cooks(20)) == 1
+    assert "Could not archive" in caplog.text and OTHER_COOK not in caplog.text
+
+
+def test_archive_paging_and_thinning(tmp_path, monkeypatch):
+    store = server.Archive(tmp_path / "cooks.sqlite3")
+    monkeypatch.setattr(server, "archive", store)
+    assert asyncio.run(server.meatstick_archive()) == {"cooks": []}
+    for i in range(21):
+        store.save(str(i), "Same name", None, None, {}, [(10, 111), (20, 112), (30, 113)])
+    page = asyncio.run(server.meatstick_archive())["cooks"]
+    assert len(page) == 20
+    older = asyncio.run(server.meatstick_archive(before=page[-1]["archive_id"]))["cooks"]
+    assert [row["archive_id"] for row in older] == [1]
+    result = asyncio.run(server.meatstick_archive(1, points=2))
+    assert [p["temperature_f"] for p in result["cooker"]] == [111, 113]
+    assert result["meat"] == []
+    with pytest.raises(ToolError, match="Unknown"):
+        asyncio.run(server.meatstick_archive(22))

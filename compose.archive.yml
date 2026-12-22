@@ -1,0 +1,9 @@
+services:
+  meatstick:
+    environment:
+      MEATSTICK_ARCHIVE_PATH: /data/cooks.sqlite3
+    volumes:
+      - cooks:/data
+
+volumes:
+  cooks:

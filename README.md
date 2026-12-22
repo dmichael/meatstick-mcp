@@ -4,7 +4,7 @@
 
 An unofficial MCP server for the MeatStick WiFi Bridge. Start a cook in the MeatStick app, then ask your assistant how the food is warming, whether the cooker is holding steady or when MeatStick expects the cook to finish.
 
-The server finds the bridge on your network. You don't need a fixed IP, a MeatStick login or Bluetooth on the computer running the server. **Temperature readings still need internet access.**
+The server finds the bridge on your network. You don't need a fixed IP, a MeatStick login or Bluetooth on the computer running the server. **Live temperatures need internet access.** The optional [local archive](#save-cooks-locally) works offline.
 
 [Run it](#run-it) · [Connect an MCP client](#connect-an-mcp-client) · [Troubleshooting](#troubleshooting)
 
@@ -22,6 +22,7 @@ Yes.
 | --- | --- | --- |
 | “What's cooking, and how fresh are the readings?” | `meatstick_status` | Yes |
 | “Did the heat recover after that last dip?” | `meatstick_history` | Yes |
+| “Compare my last two cooks.” | `meatstick_archive` | Reads saved data without a bridge |
 | “Mute the bridge until I turn sound back on.” | `meatstick_set_silent_mode` | Mute confirmed by broadcast |
 | “Dismiss just this alarm.” | `meatstick_dismiss_alarm` | Experimental: simulated command only |
 | “Change the early warning to 155°F. Leave the target alone.” | `meatstick_update_cook` | Experimental: live data, simulated write |
@@ -105,6 +106,27 @@ Status includes the current temperatures, reading ages, targets and a 30-minute 
 `meatstick_history` returns up to 40 readings per series by default. Request `points: 500` to see more detail. For probes with multiple internal sensors, status and history include the numbered channels. If there's no recent primary reading, the server uses the coolest recent channel for the main reading and its trend.
 
 The handle measures air beside the food. Cold food and evaporation can pull that reading down, especially early in a cook. It often gets closer to the surrounding air temperature as the surface dries. Look for repeated dips and recoveries over several heating cycles before adjusting the heat. Check a grate thermometer a few inches from the food if the temperature keeps falling.
+
+## Save cooks locally
+
+Recording is off by default. To enable it with Docker, include the archive file whenever you start or update the service:
+
+```sh
+docker compose -f docker-compose.yml -f compose.archive.yml up -d --build
+```
+
+With uv, use a private, writable directory outside the checkout:
+
+```sh
+mkdir -p -m 700 "$HOME/.local/share/meatstick"
+MEATSTICK_ARCHIVE_PATH="$HOME/.local/share/meatstick/cooks.sqlite3" uv run --python 3.12 meatstick-mcp
+```
+
+The server checks active cooks about every two minutes, even when no assistant is connected. It saves the available history, including earlier readings from a cook already underway, and checks once more when the cook disappears. It can't recover cooks it never saw. Gaps are possible if uploads fail. The last reading isn't necessarily the finish time.
+
+Call `meatstick_archive` to list 20 cooks in reverse order of discovery. Pass the oldest `archive_id` as `before` for another page, or pass `archive_id` and `points` (2–500) to read a saved curve. Archive IDs are local and can't be used to edit a cook.
+
+The SQLite file retains cook names, timestamps, food targets, sensor readings and a fingerprint of each cloud ID. Anyone with MCP access can read saved cooks. Docker keeps the file in the `cooks` volume across rebuilds. There's no automatic deletion. Starting without the archive option stops recording and hides the history without erasing it.
 
 ## Controlling the bridge
 

@@ -7,10 +7,12 @@ after the cook ID, which this server reads. Bridge commands use local HTTP.
 
 import asyncio
 import json
+import logging
 import math
 import os
 import re
 import socket
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -26,6 +28,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
+from meatstick_archive import Archive
+
+archive: Archive | None = None
 BRIDGE_IP = os.environ.get("MEATSTICK_BRIDGE_IP") or None
 HOST = os.environ.get("MEATSTICK_HTTP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MEATSTICK_HTTP_PORT", "9305"))
@@ -255,6 +260,37 @@ def load(cook_id: str) -> tuple[dict, dict, str, dict, list]:
             sensors[channel or "primary"] = readings
     cooker = series([detail, version], "ExternalDetailInfo", "AirTemperature", unit)
     return settings, version, unit, sensors, cooker
+
+
+def archive_cycle(store: Archive, previous: set[str]) -> set[str]:
+    with discovery.updated:
+        active = {key for b in discovery.bridges.values() if b.online for key in b.cooks if COOK_ID.fullmatch(key)}
+    # Fetch once more after a cook disappears to pick up its final upload.
+    for key in active | previous:
+        try:
+            settings, version, unit, sensors, cooker = load(key)
+            store.save(
+                key,
+                settings.get("MeatName"),
+                timestamp(version.get("InitialTimeStamp")),
+                fahrenheit(settings.get("TargetInternalTemperature"), unit),
+                sensors,
+                cooker,
+            )
+        except (ToolError, sqlite3.Error, TypeError, AttributeError, OverflowError) as error:
+            # Cloud errors can contain a private cook ID.
+            logging.warning("Could not archive a cook (%s). Live tools remain available.", type(error).__name__)
+    return active
+
+
+def record_cooks(store: Archive) -> None:
+    previous = set()
+    while True:
+        if not previous:
+            with discovery.updated:
+                discovery.updated.wait_for(lambda: any(b.online and b.cooks for b in discovery.bridges.values()))
+        previous = archive_cycle(store, previous)
+        time.sleep(120)
 
 
 def primary_sensor(sensors: dict) -> str | None:
@@ -549,11 +585,17 @@ async def meatstick_history(cook_id: str | None = None, points: int = 40, bridge
             raise ToolError(f"Pass a cook_id: the bridge has {len(cooks)} current cooks {cooks}")
         cook_id = cooks[0]
     settings, _, unit, sensors, cooker = await asyncio.to_thread(load, cook_id)
-    channel = primary_sensor(sensors)
     return {
         "cook_id": cook_id,
         "name": settings.get("MeatName"),
         "source_unit": unit,
+        **history_series(sensors, cooker, points),
+    }
+
+
+def history_series(sensors: dict, cooker: list, points: int) -> dict:
+    channel = primary_sensor(sensors)
+    return {
         "meat_channel": channel,
         "internal_sensors": {key: thin(rows, points) for key, rows in sensors.items() if key != "primary"},
         "meat": thin(sensors.get(channel, []), points),
@@ -561,8 +603,42 @@ async def meatstick_history(cook_id: str | None = None, points: int = 40, bridge
     }
 
 
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+async def meatstick_archive(archive_id: int | None = None, points: int = 40, before: int | None = None) -> dict:
+    """List the last 20 locally recorded cooks or pass archive_id for its saved °F readings (2–500 points).
+    Pass the oldest listed ID as before for the next page. Last reading is not proof of completion.
+    Works offline; use meatstick_status for current readings.
+    """
+    if archive is None:
+        raise ToolError("Local recording is disabled. Set MEATSTICK_ARCHIVE_PATH and restart to enable it.")
+    if not 2 <= points <= 500:
+        raise ToolError("points must be from 2 to 500")
+    if archive_id is not None and before is not None:
+        raise ToolError("Use before only when listing cooks.")
+    if any(not 0 < key < 2**63 for key in (archive_id, before) if key is not None):
+        raise ToolError("Use a positive local archive ID.")
+    try:
+        if archive_id is None:
+            cooks = await asyncio.to_thread(archive.list_cooks, 20, before)
+            for cook in cooks:
+                if cook["started"] is not None:
+                    cook["started"] = iso(cook["started"])
+                cook["last_reading"] = iso(cook["last_reading"])
+            return {"cooks": cooks}
+        sensors, cooker = await asyncio.to_thread(archive.read, archive_id)
+    except sqlite3.Error as error:
+        raise ToolError("Cannot read the local cook archive. Check storage and permissions.") from error
+    if not sensors and not cooker:
+        raise ToolError("Unknown archive_id. List saved cooks first.")
+    return {"archive_id": archive_id, **history_series(sensors, cooker, points)}
+
+
 def main() -> None:
+    global archive
     discovery.start()
+    if path := os.environ.get("MEATSTICK_ARCHIVE_PATH"):
+        archive = Archive(path)
+        threading.Thread(target=record_cooks, args=(archive,), daemon=True).start()
     mcp.run(
         "streamable-http",
         host=HOST,
