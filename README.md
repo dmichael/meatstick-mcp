@@ -2,7 +2,11 @@
 
 <img src="docs/meatstick-fuggler.jpeg" alt="A MeatStick plush in the style of a Fuggler doll, with human teeth and googly eyes, stuck into a plush steak" align="left" width="400">
 
-An unofficial MCP server for the MeatStick WiFi Bridge. Ask your agent "what's cooking?" to check temperatures, warming trends and how old the readings are. You can also ask it to mute the bridge or turn the beeps back on.
+An unofficial MCP server for the MeatStick WiFi Bridge. Start a cook in the MeatStick app, then ask your assistant how the food is warming, whether the cooker is holding steady or when MeatStick expects the cook to finish.
+
+The server finds the bridge on your network. You don't need a fixed IP, a MeatStick login or Bluetooth on the computer running the server. **Temperature readings still need internet access.**
+
+[Run it](#run-it) · [Connect an MCP client](#connect-an-mcp-client) · [Troubleshooting](#troubleshooting)
 
 This project is not affiliated with or endorsed by The MeatStick or Soma Labs LLC. It relies on undocumented behavior that could change or stop working at any time.
 
@@ -12,31 +16,23 @@ This project is not affiliated with or endorsed by The MeatStick or Soma Labs LL
 
 Yes.
 
-## Tools
+## What you can ask
 
-- `meatstick_status`: bridge sound, current cooks, temperatures, targets and trends. When available, it includes peaks, probe voltage, last uploaded beacon age and MeatStick's estimated finish time. A recent beacon doesn't prove a continuous Bluetooth connection.
-- `meatstick_history`: temperatures over a whole cook, including individual sensor channels. Without a recent primary channel, the server uses the coolest recent numbered sensor for the main reading and trend.
-- `meatstick_set_silent_mode`: mute the bridge with `enabled: true` or restore sound with `enabled: false`.
-- `meatstick_dismiss_alarm`: acknowledge the current alarm once. A recurring disconnect can trigger another alarm. This leaves silent mode alone.
-- `meatstick_update_cook`: change an active cook's name, targets or alerts. This cannot control the appliance's heat.
+| Ask your assistant | MCP tool | Tested on a BR500 |
+| --- | --- | --- |
+| “What's cooking, and how fresh are the readings?” | `meatstick_status` | Yes |
+| “Did the heat recover after that last dip?” | `meatstick_history` | Yes |
+| “Mute the bridge until I turn sound back on.” | `meatstick_set_silent_mode` | Mute confirmed by broadcast |
+| “Dismiss just this alarm.” | `meatstick_dismiss_alarm` | Experimental: simulated command only |
+| “Change the early warning to 155°F. Leave the target alone.” | `meatstick_update_cook` | Experimental: live data, simulated write |
 
-Use the app to pair the probe and start or stop a cook. Alarm dismissal and cook edits are experimental and have only been tested against a simulated bridge.
-
-Even when repeating a previous cook, the Android app scans for the Stick over Bluetooth. The BR500 broadcasts active cook IDs, but those announcements don't list idle probes. There is no verified Wi-Fi-only start sequence.
-
-### Cook edits and sound control
-
-**Anyone who can reach this server can change cook settings or silence the entire bridge**, including potential target and safety alerts. Starting the server changes nothing.
-
-For edits, pass the active `cook_id` and its `source_unit` as `unit` (`C` or `F`). Use whole degrees. For example, `target_alarm: 165` on a Fahrenheit cook changes the alarm without changing `meat_target`. Set `early_warning: "off"` or `disable_cooker_alerts: true` to disable those alerts. The bridge replaces all settings together, so the server preserves omitted fields and refuses edits when `settings_in_sync` is false or the probe beacon is stale. Avoid simultaneous app edits. Check status after the next upload: acknowledgement only confirms receipt.
-
-`settings_in_sync` is a timing check, not proof that the bridge applied an edit. The BR500 can report a settings timestamp a few seconds ahead of the app. The server accepts a lead of up to five seconds only after a probe beacon at least two minutes beyond that timestamp. It reads the settings again before sending and cancels if they changed.
-
-Sound control uses local TCP port 1280 and needs no internet. The server waits up to 45 seconds for a new bridge broadcast to confirm the setting. If confirmation times out, check `meatstick_status` before retrying. Bridges that don't report `SilentMode` cannot use this tool.
+**You still need the app to pair a Stick and start or stop a cook.** The BR500 announces active cooks, not idle probes. A Wi-Fi-only start hasn't been verified.
 
 ## How it works
 
-The bridge announces its current cooks on the local network, on UDP port 23857. The bridge has no known way to read temperatures locally, so the server downloads them from MeatStick's cloud, where the bridge and the app upload them. You need an internet connection, but the server does not ask for your MeatStick login.
+The bridge announces active cook IDs on UDP port 23857. The server uses those IDs to read temperatures, history and settings from MeatStick's cloud. Readings normally arrive every one to two minutes.
+
+Commands go directly to the bridge on TCP port 1280. Sound controls work without internet. Cook edits also need the cloud because the bridge expects the complete settings, including alerts you didn't ask to change.
 
 ## Requirements
 
@@ -98,7 +94,35 @@ Claude Desktop runs MCP servers as local commands and cannot take a URL directly
 }
 ```
 
-The first request after a restart can take up to 45 seconds, while the server waits for the bridge's next announcement.
+### Check the connection
+
+Ask your assistant to call `meatstick_status`. Discovery can take up to 45 seconds after startup. An online bridge with an empty `cooks` list means there's no active cook. If the bridge is offline, any listed cooks are from its last broadcast.
+
+## Reading a cook
+
+Status includes the current temperatures, reading ages, targets and a 30-minute warming trend. When available, it also reports peaks, battery voltage, time since the last uploaded probe beacon and MeatStick's estimated finish. A recent beacon can't rule out intermittent Bluetooth drops. Voltage isn't a battery percentage.
+
+`meatstick_history` returns up to 40 readings per series by default. Request `points: 500` to see more detail. For probes with multiple internal sensors, status and history include the numbered channels. If there's no recent primary reading, the server uses the coolest recent channel for the main reading and its trend.
+
+The handle measures air beside the food. Cold food and evaporation can pull that reading down, especially early in a cook. It often gets closer to the surrounding air temperature as the surface dries. Look for repeated dips and recoveries over several heating cycles before adjusting the heat. Check a grate thermometer a few inches from the food if the temperature keeps falling.
+
+## Controlling the bridge
+
+**Anyone who can reach this server can change cook settings or silence the entire bridge**, including target and safety alerts. Starting the server changes nothing.
+
+### Dismiss once or stay silent
+
+`meatstick_dismiss_alarm` acknowledges one alarm without changing silent mode. If the probe reconnects and drops out again, the bridge can beep again.
+
+`meatstick_set_silent_mode` takes `enabled: true` to mute or `false` to restore sound. It waits up to 45 seconds for a new broadcast to confirm the change. If that times out, check status before retrying. A `null` value for `silent_mode` means the state is unknown.
+
+### Edit an active cook
+
+1. Call `meatstick_status` and choose the active `cook_id`. Readings are always in °F, but edits take whole degrees in the cook's `source_unit` (`C` or `F`). Pass that value as `unit`.
+2. Send only the changes you want. `meat_target` and `target_alarm` are independent. `cooker_target` changes the recipe, **not the appliance thermostat**. To disable alerts, use `early_warning: "off"` or `disable_cooker_alerts: true`.
+3. Check the changed values after the next upload. Acknowledgement confirms receipt only. Avoid editing in the app at the same time.
+
+The server preserves omitted fields and blocks edits if the probe beacon is stale or `settings_in_sync` is false. That flag checks timing: the version timestamp may lead the settings timestamp by up to five seconds once a probe beacon is at least two minutes past the version timestamp. The server rereads the settings before sending and cancels if they changed.
 
 ## Troubleshooting
 
@@ -116,9 +140,8 @@ If a request returns "No announcement from the MeatStick bridge":
 
 ## Limits
 
-- The cooker sensor sits beside the meat, where the air is cooler, so it often reads below the real cooker temperature. Check a thermometer at the grate before adding heat.
 - The lowest meat reading is 32°F, even when the meat is colder.
-- Readings and targets are reported in °F. Celsius conversion has been tested with sample data only.
+- Celsius conversion and multi-sensor selection have been tested with sample data only.
 - This is not a food-safety device. Confirm doneness with a separate thermometer.
 
 ## Tests
