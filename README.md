@@ -14,15 +14,19 @@ Yes.
 
 ## Tools
 
-- `meatstick_status`: bridge silent mode (`null` if unknown), current cooks, temperatures, targets, the warming trend and notes about anything wrong.
-- `meatstick_history`: temperatures over a whole cook.
+- `meatstick_status`: bridge sound, current cooks, temperatures, targets and trends. When available, it includes peaks, probe voltage, last uploaded beacon age and MeatStick's estimated finish time. A recent beacon doesn't prove a continuous Bluetooth connection.
+- `meatstick_history`: temperatures over a whole cook, including individual sensor channels. Without a recent primary channel, the server uses the coolest recent numbered sensor for the main reading and trend.
 - `meatstick_set_silent_mode`: mute the bridge with `enabled: true` or restore sound with `enabled: false`.
+- `meatstick_dismiss_alarm`: acknowledge the current alarm once. A recurring disconnect can trigger another alarm. This leaves silent mode alone.
+- `meatstick_update_cook`: change an active cook's name, targets or alerts. This cannot control the appliance's heat.
 
-The server cannot start, stop or change a cook.
+Use the app to pair the probe and start or stop a cook. Alarm dismissal and cook edits are experimental and have only been tested against a simulated bridge.
 
-### Sound control
+### Cook edits and sound control
 
-**Anyone who can reach this server can silence the entire bridge**, including potential target and safety alerts. Starting the server leaves the bridge's sound setting unchanged.
+**Anyone who can reach this server can change cook settings or silence the entire bridge**, including potential target and safety alerts. Starting the server changes nothing.
+
+For edits, pass the active `cook_id` and its `source_unit` as `unit` (`C` or `F`). Use whole degrees. For example, `target_alarm: 165` on a Fahrenheit cook changes the alarm without changing `meat_target`. Set `early_warning: "off"` or `disable_cooker_alerts: true` to disable those alerts. The bridge replaces all settings together, so the server preserves omitted fields and refuses edits when `settings_in_sync` is false or the probe beacon is stale. Avoid simultaneous app edits. Check status after the next upload: acknowledgement only confirms receipt.
 
 Sound control uses local TCP port 1280 and needs no internet. The server waits up to 45 seconds for a new bridge broadcast to confirm the setting. If confirmation times out, check `meatstick_status` before retrying. Bridges that don't report `SilentMode` cannot use this tool.
 
@@ -39,7 +43,7 @@ The bridge announces its current cooks on the local network, on UDP port 23857. 
 
 The server listens for broadcasts about every 35 seconds. It uses a single bridge automatically and follows its hardware address (`bridge_id`) if its IP changes. It keeps listening even if the first request times out. After three minutes without a broadcast, it marks that bridge offline.
 
-If the server has seen multiple bridges, `meatstick_status` lists them, including offline ones. Pass `bridge_id` to get that bridge's cooks, request history for its only cook or change its sound. For a specific cook, pass `cook_id` alone to `meatstick_history`. During the first 45 seconds of automatic discovery, sound changes also require a bridge ID.
+If the server has seen multiple bridges, `meatstick_status` lists them, including offline ones. Pass `bridge_id` to get that bridge's cooks, request history for its only cook or send commands. For a specific cook, pass `cook_id` alone to `meatstick_history`. During the first 45 seconds of automatic discovery, commands also require a bridge ID.
 
 To listen only to a fixed IP, set `MEATSTICK_BRIDGE_IP` to that address. This filter still requires broadcasts.
 
@@ -110,7 +114,7 @@ If a request returns "No announcement from the MeatStick bridge":
 
 - The cooker sensor sits beside the meat, where the air is cooler, so it often reads below the real cooker temperature. Check a thermometer at the grate before adding heat.
 - The lowest meat reading is 32°F, even when the meat is colder.
-- Results are labeled °F. Cooks set to Celsius in the app are untested.
+- Readings and targets are reported in °F. Celsius conversion has been tested with sample data only.
 - This is not a food-safety device. Confirm doneness with a separate thermometer.
 
 ## Tests

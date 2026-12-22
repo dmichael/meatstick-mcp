@@ -170,7 +170,7 @@ def test_unknown_or_offline_mode_blocks_sound_changes(connection):
 
 def test_discovery_ignores_unrelated_packets_and_recovers_after_timeout(monkeypatch):
     monkeypatch.setattr(server, "FIRST_ANNOUNCEMENT_WAIT", 0)
-    for packet in [b'not json', b'[]', b'{"Recipe":[]}', b'{"MAC":"0200000000AA","Recipe":[]}']:
+    for packet in [b"not json", b"[]", b'{"Recipe":[]}', b'{"MAC":"0200000000AA","Recipe":[]}']:
         server.discovery.record(IP, packet)
     announce(mac="invalid")
     with pytest.raises(ToolError, match="Still listening"):
@@ -236,3 +236,142 @@ def test_startup_and_shared_address_block_ambiguous_sound(connection):
     with pytest.raises(ToolError, match="Conflicting"):
         asyncio.run(server.meatstick_set_silent_mode(False, MAC))
     connection.request.assert_not_called()
+
+
+@pytest.fixture
+def active(monkeypatch):
+    now = int(time.time()) - server.EPOCH
+    files = {
+        "RecipeSetting": dict(
+            MeatName="Roast",
+            TemperatureUnit=0,
+            SettingTimeStamp=now - 900,
+            TargetInternalTemperature=75,
+            TargetOvenTemperature=120,
+            AtTarget=74,
+            EarlyWarning=255,
+            AirTemperatureBelow=999,
+            AirTemperatureAbove=999,
+        ),
+        "RecipeVersion": dict(
+            SettingTimeStamp=now - 900,
+            BeaconTimeStamp=now - 30,
+            BatteryVoltage="2.31",
+            InitialVoltage="2.45",
+            InternalPeak=65,
+            ExternalPeak=130,
+            TargetTimeStamp=now + 120,
+            MINRemaining=600,
+        ),
+        "RecipeDetail": {"ExternalDetailInfo": [dict(TimeStamp=now - 60, AirTemperature="100")]},
+    }
+    monkeypatch.setattr(server, "fetch", lambda cook_id, name: files[name])
+    announce(COOK, mode=True)
+    return files
+
+
+def test_celsius_channels_history_and_disabled_alerts(active, monkeypatch):
+    now = active["RecipeVersion"]["BeaconTimeStamp"] + 30
+    monkeypatch.setattr(time, "time", lambda: server.EPOCH + now)
+    for i, value in enumerate([60, 61, 64, 62, 63], 1):
+        active["RecipeDetail"][f"Internal{i}DetailInfo"] = [
+            dict(TimeStamp=now - (700 if i == 1 else 30), InternalTemperature=value)
+        ]
+    cook = status()["cooks"][0]
+    history = asyncio.run(server.meatstick_history())
+    assert cook["notes"] == [] and cook["source_unit"] == "C"
+    assert cook["meat_channel"] == history["meat_channel"] == "2"
+    assert len(history["internal_sensors"]) == len(cook["internal_sensors"]) == 5
+    assert cook["meat"]["temperature_f"] == history["meat"][-1]["temperature_f"] == 141.8
+    assert cook["cooker"]["temperature_f"] == history["cooker"][-1]["temperature_f"] == 212
+    assert (cook["meat_peak_f"], cook["cooker_peak_f"]) == (149, 266)
+    assert (cook["meat_target_f"], cook["target_alarm_f"]) == (167, 165.2)
+    assert cook["meat_early_warning_f"] is None and cook["cooker_range_f"] == [None, None]
+    assert (cook["battery_voltage"], cook["initial_voltage"], cook["beacon_minutes_ago"]) == (2.31, 2.45, 0.5)
+    assert cook["manufacturer_estimated_finish"] == server.iso(time.time() + 600)
+    active["RecipeVersion"]["BeaconTimeStamp"] -= 601
+    stale = status()["cooks"][0]
+    assert stale["manufacturer_estimated_finish"] is None and "STALE" in stale["notes"][0]
+
+
+@pytest.mark.parametrize("mode", [True, False])
+def test_dismiss_does_not_toggle_sound(mode, connection):
+    announce(mode=mode)
+    result = asyncio.run(server.meatstick_dismiss_alarm())
+    assert json.loads(connection.request.call_args.args[2]) == {"OperationCode": 13}
+    assert result["acknowledged"] and result["silent_mode"] is mode
+
+
+def test_edit_preserves_native_settings_and_waits_for_upload(active, connection):
+    result = asyncio.run(
+        server.mcp.call_tool("meatstick_update_cook", {"cook_id": COOK, "unit": "C", "target_alarm": 73})
+    )
+    assert json.loads(result.content[0].text)["acknowledged"]
+    payload = json.loads(connection.request.call_args.args[2])
+    stamp = payload.pop("SettingTimeStamp")
+    assert stamp > active["RecipeSetting"]["SettingTimeStamp"]
+    assert payload == dict(
+        OperationCode=2,
+        RecipeKey=COOK,
+        MeatName="Roast",
+        TargetInternalTemperature=75,
+        TargetOvenTemperature=120,
+        AtTarget=73,
+        EarlyWarning=255,
+        AirTemperatureBelow=999,
+        AirTemperatureAbove=999,
+    )
+    with pytest.raises(ToolError, match="synchronized"):
+        asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))
+    connection.request.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(early_warning=74),
+        dict(cooker_low=100),
+        dict(meat_target=101),
+        dict(early_warning=255),
+        dict(cooker_high=999),
+        dict(name=" "),
+        {},
+    ],
+)
+def test_invalid_edits_never_sent(active, connection, change):
+    with pytest.raises(ToolError):
+        asyncio.run(server.meatstick_update_cook(COOK, "C", **change))
+    connection.request.assert_not_called()
+
+
+def test_edit_guards(active, connection):
+    def edit(cook=COOK, unit="C"):
+        return asyncio.run(server.meatstick_update_cook(cook, unit, name="New"))
+
+    with pytest.raises(ToolError, match="source_unit"):
+        edit(unit="F")
+    with pytest.raises(ToolError, match="active"):
+        edit(OTHER_COOK)
+    version = active["RecipeVersion"]
+    version["SettingTimeStamp"] += 5
+    assert not status()["cooks"][0]["settings_in_sync"]
+    with pytest.raises(ToolError, match="synchronized"):
+        edit()
+    version["SettingTimeStamp"] -= 5
+    version["BeaconTimeStamp"] -= 601
+    with pytest.raises(ToolError, match="beacon"):
+        edit()
+    server.discovery.bridges[MAC].heard_at -= 181
+    with pytest.raises(ToolError, match="No recent"):
+        edit()
+    announce(mac=OTHER_MAC, ip=OTHER_IP)
+    with pytest.raises(ToolError, match="bridge_id"):
+        edit()
+    connection.request.assert_not_called()
+
+
+def test_no_retry_on_uncertain_edit(active, connection):
+    connection.getresponse.side_effect = TimeoutError()
+    with pytest.raises(ToolError, match="uncertain"):
+        asyncio.run(server.meatstick_update_cook(COOK, "C", name="New"))
+    connection.request.assert_called_once()
