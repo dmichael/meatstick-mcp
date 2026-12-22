@@ -2,7 +2,7 @@
 
 <img src="docs/meatstick-fuggler.jpeg" alt="A MeatStick plush in the style of a Fuggler doll, with human teeth and googly eyes, stuck into a plush steak" align="left" width="400">
 
-An unofficial, read-only MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are.
+An unofficial MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are. It's read-only by default.
 
 This project is not affiliated with or endorsed by The MeatStick or Soma Labs LLC. It relies on undocumented behavior that could change or stop working at any time.
 
@@ -14,10 +14,17 @@ Yes.
 
 ## Tools
 
-- `meatstick_status`: current cooks, with temperatures, targets, the warming trend and notes about anything wrong.
+- `meatstick_status`: bridge silent mode (`null` if unknown), current cooks, temperatures, targets, the warming trend and notes about anything wrong.
 - `meatstick_history`: temperatures over a whole cook.
+- `meatstick_set_silent_mode` (optional): mute the bridge with `enabled: true` or restore sound with `enabled: false`.
 
 The server cannot start, stop or change a cook.
+
+### Optional sound control
+
+Set `MEATSTICK_ALLOW_SOUND_CONTROL=1` in `.env`, restart the server (rerun `docker compose up -d` for Docker) and refresh your client's tools. **Anyone who can reach this server can then silence the entire bridge**, including potential target and safety alerts. This does not change phone notifications.
+
+Sound control uses local TCP port 1280 and needs no internet. The server waits up to 45 seconds for a new bridge broadcast to confirm the setting. If confirmation times out, check `meatstick_status` before retrying. Bridges that don't report `SilentMode` cannot use this tool.
 
 ## How it works
 

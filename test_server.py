@@ -3,10 +3,12 @@ import json
 import os
 import socket
 import time
+from unittest.mock import Mock
 
 import pytest
 
 os.environ["MEATSTICK_BRIDGE_IP"] = "192.0.2.10"
+os.environ["MEATSTICK_ALLOW_SOUND_CONTROL"] = "1"
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -108,3 +110,50 @@ def test_port_conflict_stops_startup(monkeypatch):
 def test_history_rejects_an_unsafe_cook_id():
     with pytest.raises(ToolError):
         asyncio.run(server.meatstick_history("../../other"))
+
+
+@pytest.fixture
+def connection(monkeypatch):
+    client = Mock()
+    client.getresponse.return_value.status = 200
+    client.getresponse.return_value.read.return_value = b'{"Result":1}'
+    monkeypatch.setattr(server, "HTTPConnection", Mock(return_value=client))
+    return client
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_sound_control_waits_for_matching_announcement(enabled, connection, monkeypatch):
+    def broadcast(mode):
+        server.bridge.record(json.dumps({"Recipe": [], "SilentMode": int(mode)}).encode())
+
+    broadcast(not enabled)
+    assert status()["bridge"]["silent_mode"] is not enabled
+    replies = iter([not enabled, enabled])
+    monkeypatch.setattr(server.bridge.updated, "wait", lambda timeout: broadcast(next(replies)))
+    result = asyncio.run(server.meatstick_set_silent_mode(enabled))
+    method, path, body, headers = connection.request.call_args.args
+    assert (method, path, headers) == ("POST", "/Bridge.cgi", {"Content-Type": "application/json"})
+    assert json.loads(body) == {"OperationCode": 22, "SilentMode": int(enabled)}
+    assert result["silent_mode"] is enabled
+    assert status()["bridge"]["silent_mode"] is enabled
+
+
+def test_cached_mode_cannot_confirm_a_write(connection, monkeypatch):
+    server.bridge.record(b'{"Recipe":[],"SilentMode":1}')
+    monkeypatch.setattr(server, "FIRST_ANNOUNCEMENT_WAIT", 0)
+    with pytest.raises(ToolError, match="not confirmed"):
+        asyncio.run(server.meatstick_set_silent_mode(True))
+    connection.request.assert_called_once()
+
+
+def test_unknown_or_offline_mode_blocks_sound_changes(connection):
+    announce()
+    assert status()["bridge"]["silent_mode"] is None
+    with pytest.raises(ToolError, match="does not report"):
+        asyncio.run(server.meatstick_set_silent_mode(True))
+    server.bridge.record(b'{"Recipe":[],"SilentMode":0}')
+    server.bridge.heard_at -= server.BRIDGE_SILENT_AFTER + 1
+    assert status()["bridge"]["silent_mode"] is None
+    with pytest.raises(ToolError, match="No recent"):
+        asyncio.run(server.meatstick_set_silent_mode(True))
+    connection.request.assert_not_called()

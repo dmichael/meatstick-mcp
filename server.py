@@ -1,8 +1,8 @@
-"""Read-only MCP server for a MeatStick WiFi Bridge.
+"""MCP server for a MeatStick WiFi Bridge.
 
 The bridge broadcasts its current cook IDs on UDP 23857. Temperatures are not
 available from the bridge itself: it uploads them to a public S3 object named
-after the cook ID, which this server reads. It never sends to the bridge.
+after the cook ID, which this server reads. Optional sound control uses local HTTP.
 """
 
 import asyncio
@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from http.client import HTTPConnection, HTTPException
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -25,6 +26,7 @@ BRIDGE_IP = os.environ["MEATSTICK_BRIDGE_IP"]
 HOST = os.environ.get("MEATSTICK_HTTP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MEATSTICK_HTTP_PORT", "9305"))
 PUBLIC_HOST = os.environ.get("MEATSTICK_PUBLIC_HOST")  # The hostname clients use behind a reverse proxy.
+ALLOW_SOUND_CONTROL = os.environ.get("MEATSTICK_ALLOW_SOUND_CONTROL") == "1"
 
 ANNOUNCE_PORT = 23857
 CLOUD = "https://s3-us-west-1.amazonaws.com/somalabs-meatstick-s3/Recipe"
@@ -44,6 +46,9 @@ class Bridge:
         self.cooks: list[str] = []
         self.heard_at: float | None = None
         self.heard = threading.Event()
+        self.silent_mode: bool | None = None
+        self.updated = threading.Condition()
+        self.sound_lock = threading.Lock()
 
     def start(self) -> None:
         """Binds before starting the thread, so a port conflict stops the server at startup."""
@@ -61,12 +66,48 @@ class Bridge:
 
     def record(self, data: bytes) -> None:
         try:
-            cooks = [str(cook["RecipeKey"]) for cook in json.loads(data)["Recipe"]]
+            announcement = json.loads(data)
+            cooks = [str(cook["RecipeKey"]) for cook in announcement["Recipe"]]
         except (ValueError, KeyError, TypeError):
             return
-        self.cooks = cooks
-        self.heard_at = time.time()
-        self.heard.set()
+        mode = announcement.get("SilentMode")
+        with self.updated:
+            self.cooks = cooks
+            self.silent_mode = bool(mode) if mode in (0, 1) else None
+            self.heard_at = time.time()
+            self.heard.set()
+            self.updated.notify_all()
+
+    def set_silent_mode(self, enabled: bool) -> dict:
+        if not self.sound_lock.acquire(blocking=False):
+            raise ToolError("Another sound change is awaiting confirmation.")
+        try:
+            if self.heard_at is None or time.time() - self.heard_at >= BRIDGE_SILENT_AFTER:
+                raise ToolError("No recent bridge announcement. Check status before changing sound.")
+            if self.silent_mode is None:
+                raise ToolError("This bridge does not report silent mode.")
+            connection = HTTPConnection(BRIDGE_IP, 1280, timeout=5)
+            try:
+                body = json.dumps({"OperationCode": 22, "SilentMode": int(enabled)})
+                connection.request("POST", "/Bridge.cgi", body, {"Content-Type": "application/json"})
+                response = connection.getresponse()
+                if response.status != 200 or json.loads(response.read(4096)) != {"Result": 1}:
+                    raise ToolError("Bridge did not acknowledge the sound change. Check status.")
+            except (OSError, HTTPException, ValueError) as error:
+                raise ToolError(f"Sound change uncertain. Check status before retrying: {error}") from error
+            finally:
+                connection.close()
+
+            with self.updated:
+                previous = self.heard_at
+                confirmed = self.updated.wait_for(
+                    lambda: self.heard_at != previous and self.silent_mode is enabled, FIRST_ANNOUNCEMENT_WAIT
+                )
+                if not confirmed:
+                    raise ToolError("Change acknowledged but not confirmed. Check status before retrying.")
+                return {"silent_mode": enabled, "confirmed_at": iso(self.heard_at)}
+        finally:
+            self.sound_lock.release()
 
 
 bridge = Bridge()
@@ -188,7 +229,7 @@ async def current_cooks() -> list[str]:
 mcp = MCPServer(
     "meatstick",
     instructions=(
-        "Reads meat and cooker temperatures from a MeatStick thermometer. Read-only: it cannot start, "
+        "Reads meat and cooker temperatures from a MeatStick thermometer. It cannot start, "
         "stop or change a cook. Always tell the user about any notes in a result. Readings arrive every one to "
         "two minutes, so polling faster is pointless. The cooker sensor sits beside the meat, where the air is "
         "cooler, so it often reads below the real cooker temperature. Not a food-safety device."
@@ -197,9 +238,19 @@ mcp = MCPServer(
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
+if ALLOW_SOUND_CONTROL:
+
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, idempotent_hint=True, open_world_hint=False))
+    async def meatstick_set_silent_mode(enabled: bool) -> dict:
+        """Only on explicit request, mute (true) or restore (false) audible alerts for the whole bridge.
+        Muting may silence target and safety warnings. Waits up to 45 seconds for broadcast confirmation.
+        """
+        return await asyncio.to_thread(bridge.set_silent_mode, enabled)
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def meatstick_status() -> dict:
-    """Current cooks on the MeatStick bridge: meat and cooker temperature in °F, how old each reading is,
+    """Bridge silent mode (null if unknown) and current cooks: meat and cooker temperature in °F, reading age,
     targets, how fast the meat is warming, and notes about anything wrong. An empty cooks list means no
     cook is running only when the bridge is online. A cook that cannot be read has an error instead."""
     cook_ids = await current_cooks()
@@ -209,7 +260,12 @@ async def meatstick_status() -> dict:
         [] if online else ["OFFLINE: the bridge has gone silent, so cooks may have started or ended since last_heard."]
     )
     return {
-        "bridge": {"online": online, "last_heard": iso(bridge.heard_at), "notes": notes},
+        "bridge": {
+            "online": online,
+            "last_heard": iso(bridge.heard_at),
+            "silent_mode": bridge.silent_mode if online else None,
+            "notes": notes,
+        },
         "cooks": await asyncio.gather(*(asyncio.to_thread(summarize_or_explain, cook_id, now) for cook_id in cook_ids)),
     }
 
