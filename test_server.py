@@ -1,33 +1,38 @@
 import asyncio
 import json
-import os
 import socket
 import time
 from unittest.mock import Mock
 
 import pytest
-
-os.environ["MEATSTICK_BRIDGE_IP"] = "192.0.2.10"
-
 from mcp.server.mcpserver.exceptions import ToolError
 
 import server
 
 COOK = "00000000000000000000AA"
 OTHER_COOK = "00000000000000000000BB"
+MAC = "0200000000AA"
+OTHER_MAC = "0200000000BB"
+IP = "192.0.2.10"
+OTHER_IP = "192.0.2.11"
 
 
-def announce(*cook_ids):
-    server.bridge.record(json.dumps({"Recipe": [{"RecipeKey": cook_id} for cook_id in cook_ids]}).encode())
+def announce(*cook_ids, mac=MAC, ip=IP, mode=None):
+    data = {"CompanyID": "002", "MAC": mac, "Recipe": [{"RecipeKey": cook_id} for cook_id in cook_ids]}
+    if mode is not None:
+        data["SilentMode"] = int(mode)
+    server.discovery.record(ip, json.dumps(data).encode())
 
 
-def status():
-    return asyncio.run(server.meatstick_status())
+def status(bridge_id=None):
+    return asyncio.run(server.meatstick_status(bridge_id))
 
 
 @pytest.fixture(autouse=True)
-def bridge(monkeypatch):
-    monkeypatch.setattr(server, "bridge", server.Bridge())
+def discovery(monkeypatch):
+    monkeypatch.setattr(server, "BRIDGE_IP", None)
+    monkeypatch.setattr(server, "discovery", server.Discovery())
+    server.discovery.started -= 60
 
 
 @pytest.fixture
@@ -91,7 +96,7 @@ def test_old_cooker_reading_is_stale_not_out_of_range(cloud):
 def test_silent_bridge_is_reported_offline_even_without_a_cook():
     announce()
     assert status()["bridge"]["notes"] == []
-    server.bridge.heard_at -= server.BRIDGE_SILENT_AFTER + 1
+    server.discovery.bridges[MAC].heard_at -= server.BRIDGE_SILENT_AFTER + 1
     result = status()
     assert result["cooks"] == []
     assert result["bridge"]["online"] is False
@@ -103,7 +108,7 @@ def test_port_conflict_stops_startup(monkeypatch):
         other.bind(("", 0))
         monkeypatch.setattr(server, "ANNOUNCE_PORT", other.getsockname()[1])
         with pytest.raises(OSError):
-            server.bridge.start()
+            server.discovery.start()
 
 
 def test_history_rejects_an_unsafe_cook_id():
@@ -128,12 +133,12 @@ def test_sound_control_is_available_by_default():
 @pytest.mark.parametrize("enabled", [True, False])
 def test_sound_control_waits_for_matching_announcement(enabled, connection, monkeypatch):
     def broadcast(mode):
-        server.bridge.record(json.dumps({"Recipe": [], "SilentMode": int(mode)}).encode())
+        announce(mode=mode)
 
     broadcast(not enabled)
     assert status()["bridge"]["silent_mode"] is not enabled
     replies = iter([not enabled, enabled])
-    monkeypatch.setattr(server.bridge.updated, "wait", lambda timeout: broadcast(next(replies)))
+    monkeypatch.setattr(server.discovery.updated, "wait", lambda timeout: broadcast(next(replies)))
     result = asyncio.run(server.meatstick_set_silent_mode(enabled))
     method, path, body, headers = connection.request.call_args.args
     assert (method, path, headers) == ("POST", "/Bridge.cgi", {"Content-Type": "application/json"})
@@ -143,7 +148,7 @@ def test_sound_control_waits_for_matching_announcement(enabled, connection, monk
 
 
 def test_cached_mode_cannot_confirm_a_write(connection, monkeypatch):
-    server.bridge.record(b'{"Recipe":[],"SilentMode":1}')
+    announce(mode=1)
     monkeypatch.setattr(server, "FIRST_ANNOUNCEMENT_WAIT", 0)
     with pytest.raises(ToolError, match="not confirmed"):
         asyncio.run(server.meatstick_set_silent_mode(True))
@@ -155,9 +160,79 @@ def test_unknown_or_offline_mode_blocks_sound_changes(connection):
     assert status()["bridge"]["silent_mode"] is None
     with pytest.raises(ToolError, match="does not report"):
         asyncio.run(server.meatstick_set_silent_mode(True))
-    server.bridge.record(b'{"Recipe":[],"SilentMode":0}')
-    server.bridge.heard_at -= server.BRIDGE_SILENT_AFTER + 1
+    announce(mode=0)
+    server.discovery.bridges[MAC].heard_at -= server.BRIDGE_SILENT_AFTER + 1
     assert status()["bridge"]["silent_mode"] is None
     with pytest.raises(ToolError, match="No recent"):
         asyncio.run(server.meatstick_set_silent_mode(True))
+    connection.request.assert_not_called()
+
+
+def test_discovery_ignores_unrelated_packets_and_recovers_after_timeout(monkeypatch):
+    monkeypatch.setattr(server, "FIRST_ANNOUNCEMENT_WAIT", 0)
+    for packet in [b'not json', b'[]', b'{"Recipe":[]}', b'{"MAC":"0200000000AA","Recipe":[]}']:
+        server.discovery.record(IP, packet)
+    announce(mac="invalid")
+    with pytest.raises(ToolError, match="Still listening"):
+        status()
+    announce()
+    assert status()["bridge"]["bridge_id"] == MAC
+
+
+def test_explicit_ip_filters_announcements(monkeypatch):
+    monkeypatch.setattr(server, "BRIDGE_IP", IP)
+    announce()
+    announce(ip=OTHER_IP, mac=OTHER_MAC)
+    announce(ip=OTHER_IP)
+    assert status()["bridge"]["ip"] == IP
+
+
+def test_follows_address_change_for_sound(connection, monkeypatch):
+    announce(mode=False)
+    announce(ip=OTHER_IP, mac=MAC.lower(), mode=False)
+    assert status()["bridge"]["ip"] == OTHER_IP
+    monkeypatch.setattr(server.discovery.updated, "wait", lambda timeout: announce(ip=OTHER_IP, mode=True))
+    assert asyncio.run(server.meatstick_set_silent_mode(True))["bridge_id"] == MAC
+    server.HTTPConnection.assert_called_once_with(OTHER_IP, 1280, timeout=5)
+
+
+def test_multiple_bridges_require_selection_and_isolate_cooks(cloud, connection):
+    announce(COOK, mode=False)
+    announce(OTHER_COOK, COOK, ip=OTHER_IP, mac=OTHER_MAC, mode=True)
+    assert {b["bridge_id"] for b in status()["bridges"]} == {MAC, OTHER_MAC}
+    assert [c["cook_id"] for c in status(OTHER_MAC)["cooks"]] == [OTHER_COOK, COOK]
+    assert asyncio.run(server.meatstick_history(bridge_id=MAC))["cook_id"] == COOK
+    with pytest.raises(ToolError, match="cook_id"):
+        asyncio.run(server.meatstick_history(bridge_id=OTHER_MAC))
+    with pytest.raises(ToolError, match="bridge_id"):
+        asyncio.run(server.meatstick_history())
+    for selector in [None, "unknown"]:
+        with pytest.raises(ToolError, match="bridge_id"):
+            asyncio.run(server.meatstick_set_silent_mode(True, selector))
+    connection.request.assert_not_called()
+
+
+def test_only_selected_bridge_can_confirm_sound(connection, monkeypatch):
+    announce(mode=False)
+    announce(ip=OTHER_IP, mac=OTHER_MAC, mode=False)
+    replies = iter([(OTHER_MAC, OTHER_IP), (MAC, IP)])
+
+    def reply(timeout):
+        mac, ip = next(replies)
+        announce(mac=mac, ip=ip, mode=True)
+
+    monkeypatch.setattr(server.discovery.updated, "wait", reply)
+    result = asyncio.run(server.meatstick_set_silent_mode(True, MAC))
+    assert result["bridge_id"] == MAC and status(MAC)["bridge"]["silent_mode"] is True
+    server.HTTPConnection.assert_called_once_with(IP, 1280, timeout=5)
+
+
+def test_startup_and_shared_address_block_ambiguous_sound(connection):
+    server.discovery.started = time.monotonic()
+    announce(mode=True)
+    with pytest.raises(ToolError, match="Discovery"):
+        asyncio.run(server.meatstick_set_silent_mode(False))
+    announce(mac=OTHER_MAC, mode=True)
+    with pytest.raises(ToolError, match="Conflicting"):
+        asyncio.run(server.meatstick_set_silent_mode(False, MAC))
     connection.request.assert_not_called()

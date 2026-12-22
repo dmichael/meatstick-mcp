@@ -9,4 +9,6 @@ services:
     security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs: [/tmp]
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
