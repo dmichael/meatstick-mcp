@@ -2,6 +2,10 @@
 
 An unofficial, read-only MCP server for the MeatStick WiFi Bridge. Ask your agent "how's the pork?" and it can read the meat and cooker temperatures, how fast the meat is warming, and how old the readings are.
 
+<p align="center">
+  <img src="docs/meatstick-fuggler.jpeg" alt="A MeatStick plush in the style of a Fuggler doll, with human teeth and googly eyes, stuck into a plush steak" width="360">
+</p>
+
 This project is not affiliated with or endorsed by The MeatStick or Soma Labs LLC. It relies on undocumented behavior that could change or stop working at any time.
 
 ## Is it any good?
