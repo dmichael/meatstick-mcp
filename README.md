@@ -4,6 +4,10 @@ An unofficial, read-only MCP server for the MeatStick WiFi Bridge. Ask your agen
 
 This project is not affiliated with or endorsed by The MeatStick or Soma Labs LLC. It relies on undocumented behavior that could change or stop working at any time.
 
+## Is it any good?
+
+Yes.
+
 ## Tools
 
 - `meatstick_status`: current cooks, with temperatures, targets, the warming trend and notes about anything wrong.
